@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">DualView</string>
+    <string name="divider_content_description">上下の画面比率を調整する境界線</string>
+    <string name="error_load_failed">ページを読み込めませんでした</string>
+    <string name="action_retry">再読み込み</string>
+    <string name="split_ratio_label">%1$d%% / %2$d%%</string>
+</resources>

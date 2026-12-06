@@ -1,0 +1,6 @@
+{
+  "name": "DualView",
+  "description": "Dedicated fullscreen dual-pane web viewer with an adjustable thin black split divider.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
