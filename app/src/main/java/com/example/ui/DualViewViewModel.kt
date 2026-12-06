@@ -12,8 +12,6 @@ import kotlinx.coroutines.launch
 
 data class DualViewUiState(
   val topRatio: Float = SplitPreferencesRepository.DEFAULT_SPLIT_RATIO,
-  val previewRatio: Float = SplitPreferencesRepository.DEFAULT_SPLIT_RATIO,
-  val isDraggingDivider: Boolean = false,
   val topUrl: String = TOP_SITE_URL,
   val bottomUrl: String = BOTTOM_SITE_URL,
 ) {
@@ -32,42 +30,15 @@ class DualViewViewModel(private val repository: SplitPreferencesRepository) : Vi
   init {
     viewModelScope.launch {
       repository.splitRatioFlow.collect { savedRatio ->
-        _uiState.update { current ->
-          if (current.isDraggingDivider) {
-            current
-          } else {
-            current.copy(topRatio = savedRatio, previewRatio = savedRatio)
-          }
-        }
+        _uiState.update { it.copy(topRatio = savedRatio) }
       }
     }
   }
 
-  fun onDividerDragStart() {
-    _uiState.update { it.copy(isDraggingDivider = true, previewRatio = it.topRatio) }
-  }
-
-  fun onDividerDragDelta(deltaFraction: Float) {
-    _uiState.update { current ->
-      val updated = SplitPreferencesRepository.clampSplitRatio(current.previewRatio + deltaFraction)
-      current.copy(previewRatio = updated)
-    }
-  }
-
-  fun onDividerDragEnd() {
-    val finalRatio = _uiState.value.previewRatio
-    _uiState.update {
-      it.copy(topRatio = finalRatio, previewRatio = finalRatio, isDraggingDivider = false)
-    }
-    repository.saveSplitRatio(finalRatio)
-  }
-
-  fun onResetRatio() {
-    val defaultRatio = SplitPreferencesRepository.DEFAULT_SPLIT_RATIO
-    _uiState.update {
-      it.copy(topRatio = defaultRatio, previewRatio = defaultRatio, isDraggingDivider = false)
-    }
-    repository.saveSplitRatio(defaultRatio)
+  fun onRatioCommitted(ratio: Float) {
+    val clamped = SplitPreferencesRepository.clampSplitRatio(ratio)
+    _uiState.update { it.copy(topRatio = clamped) }
+    repository.saveSplitRatio(clamped)
   }
 
   class Factory(private val repository: SplitPreferencesRepository) : ViewModelProvider.Factory {

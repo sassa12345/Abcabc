@@ -1,9 +1,11 @@
 package com.example
 
 import android.content.ComponentCallbacks2
-import android.net.http.HttpResponseCache
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,11 +16,16 @@ import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.SplitPreferencesRepository
 import com.example.ui.DualViewViewModel
 import com.example.ui.DualWebScreen
+import com.example.ui.DualWebSplitContainer
 import com.example.ui.theme.DualViewTheme
-import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -26,22 +33,51 @@ class MainActivity : ComponentActivity() {
     DualViewViewModel.Factory(SplitPreferencesRepository(applicationContext))
   }
 
+  private var splitContainer: DualWebSplitContainer? = null
+  private var sessionStartElapsedMs: Long = 0L
+  private var isRestartPending = false
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    installHttpCache()
+    sessionStartElapsedMs = SystemClock.elapsedRealtime()
     enableEdgeToEdge()
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     configureFullscreenMode()
 
     setContent {
-      DualViewTheme { DualWebScreen(viewModel = viewModel, modifier = Modifier.fillMaxSize()) }
+      DualViewTheme {
+        DualWebScreen(
+          viewModel = viewModel,
+          onContainerReady = { container -> splitContainer = container },
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
+    }
+
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        if (isRestartPending) return@repeatOnLifecycle
+        val elapsed = SystemClock.elapsedRealtime() - sessionStartElapsedMs
+        val remaining = (AUTO_RESTART_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+        if (remaining > 0L) {
+          delay(remaining)
+        }
+        triggerCleanRestart()
+      }
+    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (isRestartPending && !isFinishing) {
+      finish()
     }
   }
 
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-      HttpResponseCache.getInstalled()?.flush()
+      splitContainer?.trimRamCaches()
     }
   }
 
@@ -52,13 +88,17 @@ class MainActivity : ComponentActivity() {
     }
   }
 
-  private fun installHttpCache() {
-    if (HttpResponseCache.getInstalled() != null) return
-    try {
-      HttpResponseCache.install(File(cacheDir, "http_cache"), 32L * 1024L * 1024L)
-    } catch (_: Exception) {
-      // Ignore cache initialization errors on restricted filesystems
-    }
+  private fun triggerCleanRestart() {
+    if (isRestartPending || isFinishing) return
+    isRestartPending = true
+    val restartIntent =
+      Intent(this, RestartActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        putExtra(RestartActivity.EXTRA_TARGET_PID, Process.myPid())
+      }
+    startActivity(restartIntent)
+    @Suppress("DEPRECATION")
+    overridePendingTransition(0, 0)
   }
 
   private fun configureFullscreenMode() {
@@ -78,5 +118,9 @@ class MainActivity : ComponentActivity() {
       systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
       hide(WindowInsetsCompat.Type.systemBars())
     }
+  }
+
+  companion object {
+    const val AUTO_RESTART_INTERVAL_MS = 15L * 60L * 1000L
   }
 }

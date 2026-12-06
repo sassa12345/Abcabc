@@ -29,4 +29,9 @@ class ExampleUnitTest {
       DualViewUiState.BOTTOM_SITE_URL,
     )
   }
+
+  @Test
+  fun autoRestartInterval_isFifteenMinutes() {
+    assertEquals(15L * 60L * 1000L, MainActivity.AUTO_RESTART_INTERVAL_MS)
+  }
 }
