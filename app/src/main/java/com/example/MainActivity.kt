@@ -1,7 +1,10 @@
 package com.example
 
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -36,6 +39,14 @@ class MainActivity : ComponentActivity() {
   private var splitContainer: DualWebSplitContainer? = null
   private var sessionStartElapsedMs: Long = 0L
   private var isRestartPending = false
+  private var networkCallbackRegistered = false
+
+  private val networkCallback =
+    object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        runOnUiThread { splitContainer?.onNetworkAvailable() }
+      }
+    }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -43,12 +54,14 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     configureFullscreenMode()
+    registerNetworkMonitor()
 
     setContent {
       DualViewTheme {
         DualWebScreen(
           viewModel = viewModel,
           onContainerReady = { container -> splitContainer = container },
+          onRequestAppRestart = { triggerCleanRestart() },
           modifier = Modifier.fillMaxSize(),
         )
       }
@@ -74,6 +87,11 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun onDestroy() {
+    unregisterNetworkMonitor()
+    super.onDestroy()
+  }
+
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
@@ -85,6 +103,28 @@ class MainActivity : ComponentActivity() {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
       configureFullscreenMode()
+    }
+  }
+
+  private fun registerNetworkMonitor() {
+    try {
+      val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+      cm.registerDefaultNetworkCallback(networkCallback)
+      networkCallbackRegistered = true
+    } catch (_: Exception) {
+      networkCallbackRegistered = false
+    }
+  }
+
+  private fun unregisterNetworkMonitor() {
+    if (!networkCallbackRegistered) return
+    try {
+      val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+      cm.unregisterNetworkCallback(networkCallback)
+    } catch (_: Exception) {
+      // Ignore if already unregistered
+    } finally {
+      networkCallbackRegistered = false
     }
   }
 

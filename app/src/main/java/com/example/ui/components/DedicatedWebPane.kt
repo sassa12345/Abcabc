@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,7 +29,8 @@ import com.example.R
 
 private val NGROK_HEADERS = mapOf("ngrok-skip-browser-warning" to "true")
 private const val NGROK_BYPASS_USER_AGENT = "DualView/1.0 (Linux; Android; Mobile)"
-private const val MAX_AUTO_RENDERER_RECOVERIES = 2
+private const val MAX_CONSECUTIVE_RENDERER_RECOVERIES = 3
+private val RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
 
 private fun isNgrokHost(url: String): Boolean {
   val host = Uri.parse(url).host?.lowercase() ?: return false
@@ -40,28 +43,44 @@ private fun buildHeadersForUrl(url: String): Map<String, String> {
   return if (isNgrokHost(url)) NGROK_HEADERS else emptyMap()
 }
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility", "ViewConstructor")
 class DedicatedWebPaneView(
   context: Context,
   private val initialUrl: String,
+  private val recoveryStaggerMs: Long = 0L,
   private val onTouched: () -> Unit,
+  private val onRequestAppRestart: () -> Unit,
 ) : FrameLayout(context) {
 
   var webView: WebView
     private set
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val errorOverlay: LinearLayout
   private val errorDetailText: TextView
-  private var recoveryCount = 0
+
+  private var consecutiveRendererRecoveries = 0
+  private var retryAttempt = 0
+  private var isInErrorState = false
+  private var isDisposed = false
+
+  private val pendingRetryRunnable = Runnable {
+    if (!isDisposed && isInErrorState) {
+      reloadNow(resetBackoff = false)
+    }
+  }
+
+  private val pendingRendererRecreateRunnable = Runnable {
+    if (!isDisposed) {
+      recreateWebView()
+    }
+  }
 
   init {
     setBackgroundColor(Color.BLACK)
 
     webView = createConfiguredWebView(context)
-    addView(
-      webView,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-    )
+    addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
     val dp = { value: Int ->
       TypedValue.applyDimension(
@@ -104,9 +123,8 @@ class DedicatedWebPaneView(
         minimumHeight = dp(48)
         setPadding(dp(24), dp(10), dp(24), dp(10))
         setOnClickListener {
-          recoveryCount = 0
-          hideError()
-          webView.loadUrl(initialUrl, buildHeadersForUrl(initialUrl))
+          consecutiveRendererRecoveries = 0
+          reloadNow(resetBackoff = true)
         }
       }
 
@@ -136,10 +154,7 @@ class DedicatedWebPaneView(
         )
       }
 
-    addView(
-      errorOverlay,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-    )
+    addView(errorOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
     webView.loadUrl(initialUrl, buildHeadersForUrl(initialUrl))
   }
@@ -212,7 +227,15 @@ class DedicatedWebPaneView(
           }
 
           override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            isInErrorState = false
             hideError()
+          }
+
+          override fun onPageFinished(view: WebView?, url: String?) {
+            if (!isInErrorState) {
+              retryAttempt = 0
+              consecutiveRendererRecoveries = 0
+            }
           }
 
           override fun onReceivedError(
@@ -220,20 +243,35 @@ class DedicatedWebPaneView(
             request: WebResourceRequest?,
             error: WebResourceError?,
           ) {
-            if (request?.isForMainFrame == true) {
-              showError(error?.description?.toString())
-            }
+            if (request?.isForMainFrame != true) return
+            val desc = error?.description?.toString().orEmpty()
+            if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
+
+            val code = error?.errorCode
+            val detail =
+              when {
+                desc.isNotBlank() && code != null -> "$desc ($code)"
+                desc.isNotBlank() -> desc
+                else -> null
+              }
+            showErrorAndScheduleRetry(detail)
           }
 
           override fun onRenderProcessGone(
             view: WebView?,
             detail: RenderProcessGoneDetail?,
           ): Boolean {
-            if (recoveryCount < MAX_AUTO_RENDERER_RECOVERIES) {
-              recoveryCount++
-              recreateWebView()
+            if (isDisposed) return true
+            if (consecutiveRendererRecoveries < MAX_CONSECUTIVE_RENDERER_RECOVERIES) {
+              consecutiveRendererRecoveries++
+              showError(context.getString(R.string.status_reconnecting))
+              mainHandler.removeCallbacks(pendingRendererRecreateRunnable)
+              mainHandler.postDelayed(
+                pendingRendererRecreateRunnable,
+                1_200L + recoveryStaggerMs,
+              )
             } else {
-              showError(null)
+              onRequestAppRestart()
             }
             return true
           }
@@ -242,6 +280,7 @@ class DedicatedWebPaneView(
   }
 
   private fun recreateWebView() {
+    if (isDisposed) return
     val old = webView
     removeView(old)
     old.stopLoading()
@@ -250,7 +289,29 @@ class DedicatedWebPaneView(
     val fresh = createConfiguredWebView(context)
     webView = fresh
     addView(fresh, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    isInErrorState = false
+    hideError()
     fresh.loadUrl(initialUrl, buildHeadersForUrl(initialUrl))
+  }
+
+  private fun reloadNow(resetBackoff: Boolean) {
+    if (isDisposed) return
+    mainHandler.removeCallbacks(pendingRetryRunnable)
+    if (resetBackoff) {
+      retryAttempt = 0
+    }
+    isInErrorState = false
+    hideError()
+    webView.loadUrl(initialUrl, buildHeadersForUrl(initialUrl))
+  }
+
+  private fun showErrorAndScheduleRetry(detail: String?) {
+    isInErrorState = true
+    showError(detail)
+    val delayMs = RETRY_DELAYS_MS[retryAttempt.coerceAtMost(RETRY_DELAYS_MS.lastIndex)]
+    retryAttempt++
+    mainHandler.removeCallbacks(pendingRetryRunnable)
+    mainHandler.postDelayed(pendingRetryRunnable, delayMs)
   }
 
   private fun showError(detail: String?) {
@@ -267,19 +328,36 @@ class DedicatedWebPaneView(
     errorOverlay.visibility = View.GONE
   }
 
+  fun onNetworkAvailable() {
+    if (!isDisposed && isInErrorState) {
+      reloadNow(resetBackoff = true)
+    }
+  }
+
   fun trimRamCache() {
-    webView.clearCache(false)
+    if (!isDisposed) {
+      webView.clearCache(false)
+    }
   }
 
   fun onHostResume() {
-    webView.onResume()
+    if (!isDisposed) {
+      webView.onResume()
+      if (isInErrorState) {
+        reloadNow(resetBackoff = true)
+      }
+    }
   }
 
   fun onHostPause() {
-    webView.onPause()
+    if (!isDisposed) {
+      webView.onPause()
+    }
   }
 
   fun dispose() {
+    isDisposed = true
+    mainHandler.removeCallbacksAndMessages(null)
     webView.stopLoading()
     webView.destroy()
   }

@@ -43,6 +43,7 @@ class DualWebSplitContainer(
   bottomUrl: String,
   initialRatio: Float,
   private val onRatioCommitted: (Float) -> Unit,
+  onRequestAppRestart: () -> Unit,
 ) : FrameLayout(context) {
 
   private var lastActivePane = ActivePane.TOP
@@ -76,8 +77,22 @@ class DualWebSplitContainer(
     badgeOffsetPx = dp(40)
     minBadgeTopPx = dp(16)
 
-    topPane = DedicatedWebPaneView(context, topUrl) { lastActivePane = ActivePane.TOP }
-    bottomPane = DedicatedWebPaneView(context, bottomUrl) { lastActivePane = ActivePane.BOTTOM }
+    topPane =
+      DedicatedWebPaneView(
+        context = context,
+        initialUrl = topUrl,
+        recoveryStaggerMs = 0L,
+        onTouched = { lastActivePane = ActivePane.TOP },
+        onRequestAppRestart = onRequestAppRestart,
+      )
+    bottomPane =
+      DedicatedWebPaneView(
+        context = context,
+        initialUrl = bottomUrl,
+        recoveryStaggerMs = 1_000L,
+        onTouched = { lastActivePane = ActivePane.BOTTOM },
+        onRequestAppRestart = onRequestAppRestart,
+      )
 
     val dividerLine = View(context).apply { setBackgroundColor(Color.BLACK) }
 
@@ -248,6 +263,11 @@ class DualWebSplitContainer(
     }
   }
 
+  fun onNetworkAvailable() {
+    topPane.onNetworkAvailable()
+    bottomPane.onNetworkAvailable()
+  }
+
   fun trimRamCaches() {
     topPane.trimRamCache()
     bottomPane.trimRamCache()
@@ -273,6 +293,7 @@ class DualWebSplitContainer(
 fun DualWebScreen(
   viewModel: DualViewViewModel,
   onContainerReady: (DualWebSplitContainer) -> Unit,
+  onRequestAppRestart: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -286,6 +307,7 @@ fun DualWebScreen(
       bottomUrl = uiState.bottomUrl,
       initialRatio = uiState.topRatio,
       onRatioCommitted = { ratio -> viewModel.onRatioCommitted(ratio) },
+      onRequestAppRestart = onRequestAppRestart,
     )
   }
 
